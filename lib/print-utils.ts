@@ -347,9 +347,13 @@ function printViaIframe(html: string): void {
   doc.write(html);
   doc.close();
 
+  // Esperar a que carguen todos los recursos (incluyendo la imagen base64 del QR)
+  iframe.contentWindow?.addEventListener("load", () => {
+    iframe.contentWindow?.focus();
+    iframe.contentWindow?.print();
+  });
+
   iframe.contentWindow?.addEventListener("afterprint", () => iframe.remove());
-  iframe.contentWindow?.focus();
-  iframe.contentWindow?.print();
 }
 
 function formatMoney(amount: number): string {
