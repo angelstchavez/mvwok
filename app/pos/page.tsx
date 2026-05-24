@@ -1,7 +1,6 @@
-/* eslint-disable react-hooks/set-state-in-effect */
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 
 import {
   Minus,
@@ -46,6 +45,14 @@ export default function PosPage() {
 
   // ORDER
   const [currentOrder, setCurrentOrder] = useState<SaleResponse | null>(null);
+  // Ref to always access the latest order in async callbacks without stale closures
+  const currentOrderRef = useRef<SaleResponse | null>(null);
+  useEffect(() => {
+    currentOrderRef.current = currentOrder;
+  }, [currentOrder]);
+
+  // Queue to serialize product additions and prevent race conditions
+  const addQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   const [isCreating, setIsCreating] = useState(false);
   const [isPaying, setIsPaying] = useState(false);
@@ -80,13 +87,11 @@ export default function PosPage() {
 
       if (catId !== null) {
         const catName = categories.find((c) => c.Id === catId)?.Name;
-
         list = list.filter((p) => p.CategoryName === catName);
       }
 
       if (q.trim()) {
         const lower = q.toLowerCase();
-
         list = list.filter((p) => p.Name.toLowerCase().includes(lower));
       }
 
@@ -105,48 +110,38 @@ export default function PosPage() {
     applyFilter(selectedCategory, q);
   };
 
-  // ADD PRODUCT
-  const handleAddProduct = async (product: ProductResponse) => {
+  const handleAddProduct = (product: ProductResponse) => {
     setIsCreating(true);
 
-    try {
-      if (!currentOrder) {
-        const order = await ordersApi.create({
-          UserId: user!.Id,
-          Notes: orderNotes || undefined,
-          Items: [{ ProductId: product.Id, Quantity: 1 }],
-        });
+    addQueueRef.current = addQueueRef.current
+      .then(async () => {
+        try {
+          const order = currentOrderRef.current;
 
-        setCurrentOrder(order);
-      } else {
-        const existing = currentOrder.Details.find(
-          (d) => d.ProductId === product.Id,
-        );
-
-        if (existing) {
-          const updated = await ordersApi.addItem(currentOrder.Id, {
-            ProductId: product.Id,
-            Quantity: existing.Quantity + 1,
-          });
-
-          setCurrentOrder(updated);
-        } else {
-          const updated = await ordersApi.addItem(currentOrder.Id, {
-            ProductId: product.Id,
-            Quantity: 1,
-          });
-
-          setCurrentOrder(updated);
+          if (!order) {
+            const newOrder = await ordersApi.create({
+              UserId: user!.Id,
+              Notes: orderNotes || undefined,
+              Items: [{ ProductId: product.Id, Quantity: 1 }],
+            });
+            setCurrentOrder(newOrder);
+          } else {
+            const updated = await ordersApi.addItem(order.Id, {
+              ProductId: product.Id,
+              Quantity: 1,
+            });
+            setCurrentOrder(updated);
+          }
+        } catch (e) {
+          console.error(e);
         }
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsCreating(false);
-    }
+      })
+      .finally(() => {
+        addQueueRef.current.then(() => setIsCreating(false));
+      });
   };
 
-  // UPDATE QTY
+  // UPDATE QTY (optimistic local update — no API call needed here unless your backend requires it)
   const handleUpdateQuantity = async (
     detail: SaleDetailResponse,
     qty: number,
@@ -164,11 +159,7 @@ export default function PosPage() {
             ...prev,
             Details: prev.Details.map((d) =>
               d.Id === detail.Id
-                ? {
-                    ...d,
-                    Quantity: qty,
-                    Subtotal: d.UnitPrice * qty,
-                  }
+                ? { ...d, Quantity: qty, Subtotal: d.UnitPrice * qty }
                 : d,
             ),
             Total: prev.Details.reduce(
@@ -182,7 +173,7 @@ export default function PosPage() {
   };
 
   // SAVE NOTE
-  const handleSaveItemNote = async (detail: SaleDetailResponse) => {
+  const handleSaveItemNote = (detail: SaleDetailResponse) => {
     if (!currentOrder) return;
 
     const note = (itemNotes[detail.Id] ?? detail.Notes ?? "")
@@ -194,12 +185,7 @@ export default function PosPage() {
         ? {
             ...prev,
             Details: prev.Details.map((d) =>
-              d.Id === detail.Id
-                ? {
-                    ...d,
-                    Notes: note,
-                  }
-                : d,
+              d.Id === detail.Id ? { ...d, Notes: note } : d,
             ),
           }
         : prev,
@@ -236,7 +222,7 @@ export default function PosPage() {
     }
   };
 
-  // PRINT
+  // PRINT COMANDA — purely optional, does not affect payment flow
   const handlePrintComanda = () => {
     if (!currentOrder) return;
 
@@ -252,17 +238,20 @@ export default function PosPage() {
     printComanda(orderWithNotes, user?.FullName ?? "");
   };
 
-  // PAY
+  // PAY — marks as paid immediately, then optionally prints the receipt
   const handlePay = async () => {
     if (!currentOrder) return;
 
     setIsPaying(true);
 
     try {
+      // Always mark as paid regardless of whether a comanda was printed
       const paid = await ordersApi.pay(currentOrder.Id);
 
+      // Print the receipt (factura) after payment is confirmed
       printFactura(paid, user?.FullName ?? "");
 
+      // Reset local state
       setCurrentOrder(null);
       setOrderNotes("");
       setItemNotes({});
@@ -351,7 +340,7 @@ export default function PosPage() {
                     <button
                       key={product.Id}
                       onClick={() => handleAddProduct(product)}
-                      disabled={isCreating}
+                      // Do NOT disable during isCreating — the queue handles concurrency
                       className={cn(
                         "border rounded-xl p-4 text-left transition-all hover:border-primary",
                         inOrder && "border-primary",
@@ -400,7 +389,6 @@ export default function PosPage() {
             {!currentOrder || currentOrder.Details.length === 0 ? (
               <div className="h-40 flex flex-col items-center justify-center text-muted-foreground">
                 <ShoppingCart className="w-6 h-6 mb-2" />
-
                 <p className="text-sm">Comanda vacía</p>
               </div>
             ) : (
@@ -525,7 +513,7 @@ export default function PosPage() {
               className="w-full"
             >
               <Printer className="w-4 h-4 mr-2" />
-              Imprimir
+              Imprimir comanda
             </Button>
           )}
 
