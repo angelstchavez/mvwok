@@ -19,7 +19,8 @@ import {
   UserResponse,
 } from "@/types";
 
-const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "https://localhost:7044/api";
+const BASE_URL =
+  process.env.NEXT_PUBLIC_API_URL ?? "https://localhost:7044/api";
 
 // ─── Core fetch ─────────────────────────────────────────────────────────────
 
@@ -217,4 +218,30 @@ export const ordersApi = {
 
   reportByRange: (from: string, to: string) =>
     get<SalesReportResponse>(`/Orders/report?from=${from}&to=${to}`),
+};
+
+// ─── Backup ───────────────────────────────────────────────────────────────────
+// GET /api/Backup?date=2025-01-15
+
+export const backupApi = {
+  download: async (date: string): Promise<void> => {
+    const token =
+      typeof window !== "undefined" ? localStorage.getItem("token") : null;
+
+    const response = await fetch(`${BASE_URL}/Backup?date=${date}`, {
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+    });
+
+    if (!response.ok) throw new Error(`Error ${response.status}`);
+
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `MV_Backup_${date.replace(/-/g, "")}.bak`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
 };
