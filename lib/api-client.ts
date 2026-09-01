@@ -20,7 +20,7 @@ import {
 } from "@/types";
 
 const BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL ?? "https://localhost:7044/api";
+  process.env.API_URL ?? "https://localhost:7044/api";
 
 // ─── Core fetch ─────────────────────────────────────────────────────────────
 
